@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "versions": {
+    "mlx-audio": "0.6.12",
+    "mlx": "0.33.0",
+    "transformers": "5.27.1"
+  },
+  "model_basename": "Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16",
+  "hf_revision": "52f4770fd9726457eae3d3b6aa92047a25a10776",
+  "source_sha256s": {
+    "config.json": "9c0f62abb48c432361fdcd54da1fd9fe00a993c0acccef5d45c2d3edd5932fb1",
+    "generation_config.json": "f1b90b4513f3b34c62851049e2492d7b4c5940daf1276f89c82b8ef04127f3aa",
+    "vocab.json": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+    "merges.txt": "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3",
+    "tokenizer_config.json": "dc3c31c3bdaedd5016382bb3cbe07323026775ad51f5a4fb564505992ae4a670",
+    "speech_tokenizer/config.json": "ee65bb901c876664ab8707c487157aa1a6ee57c65969b28fb5ec9dc211e68167"
+  },
+  "generation_options": {
+    "temperature": 0.0,
+    "max_tokens": 32,
+    "top_k": 50,
+    "top_p": 1.0,
+    "repetition_penalty": 1.05
+  },
+  "sample_rate": 24000
+}

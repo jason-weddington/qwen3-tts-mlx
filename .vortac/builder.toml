@@ -1,0 +1,59 @@
+[[tool]]
+name = "cargo"
+platforms = ["macos"]
+check = "command -v cargo"
+admin = "Install cargo on the macOS builder."
+
+[[tool]]
+name = "cmake"
+platforms = ["macos"]
+check = "command -v cmake"
+admin = "Install cmake on the macOS builder."
+
+[[tool]]
+name = "cargo-nextest"
+platforms = ["macos"]
+check = "command -v cargo-nextest"
+admin = "Install cargo-nextest on the macOS builder."
+
+[[tool]]
+name = "cargo-deny"
+platforms = ["macos"]
+check = "command -v cargo-deny"
+admin = "Install cargo-deny on the macOS builder."
+
+[[tool]]
+name = "cargo-machete"
+platforms = ["macos"]
+check = "command -v cargo-machete"
+admin = "Install cargo-machete on the macOS builder."
+
+[[tool]]
+name = "typos"
+platforms = ["macos"]
+check = "command -v typos"
+admin = "Install typos on the macOS builder."
+
+[[tool]]
+name = "lefthook"
+platforms = ["macos"]
+check = "command -v lefthook"
+admin = "Install lefthook on the macOS builder."
+
+[[tool]]
+name = "cog"
+platforms = ["macos"]
+check = "command -v cog"
+admin = "Install cog on the macOS builder."
+
+[[tool]]
+name = "uv"
+platforms = ["macos"]
+check = "command -v uv"
+admin = "Install uv on the macOS builder."
+
+[[tool]]
+name = "metal"
+platforms = ["macos"]
+check = "xcrun -sdk macosx metal --version"
+admin = "Install and select full Xcode with the Metal Toolchain."

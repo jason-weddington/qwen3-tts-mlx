@@ -1,0 +1,9 @@
+[workspace]
+members = ["crates/qwen3-tts-mlx"]
+resolver = "2"
+
+[workspace.package]
+license = "MIT OR Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

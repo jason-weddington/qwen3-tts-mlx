@@ -32,7 +32,7 @@ The speech-tokenizer encoder and the speaker encoder are not ported; CustomVoice
 
 ## Repo, build and test hosts
 
-- **Repo:** a new repo with a generic name (proposal below). It has no homelab paths, loads models by path, and is licensed MIT OR Apache-2.0. It gets its own Vortac project and our standard Rust library gate (fmt, strict clippy, nextest, coverage floor on the pure modules, deny, machete).
+- **Repo:** a new repo with a generic name (proposal below). It has no homelab paths, loads models by path, and is licensed MIT OR Apache-2.0. It gets its own Vortac project and our standard Rust library gate (fmt, strict clippy, nextest, doctests, deny, machete).
 - **Hosts:** `mlx-rs` builds MLX from source with CMake and runs on Metal, so the project's builders are the macOS hosts only. The Linux builders can't run it.
 - **Tests without weights:** config parsing, tokenizer, prompt layout, sampler and the streaming and cancel loop run against tiny randomly initialised models, so the normal gate needs no checkpoint.
 - **Parity tests with weights** are opt-in (`QWEN3_TTS_MODEL_DIR`). They run on mbp16 with the stock `mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16` and compare against committed fixtures generated once by a small Python script in the repo: prompt token IDs, the first 32 frames of codes under greedy decoding, and the decoder's waveform for those codes. Jason's checkpoint is checked locally and never committed.
