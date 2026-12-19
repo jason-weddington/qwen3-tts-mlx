@@ -107,6 +107,7 @@ def write_json(name, data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model_dir", type=Path)
+    parser.add_argument("--stream-output", type=Path)
     args = parser.parse_args()
     assert version("mlx-audio") == "0.6.12"
     path = args.model_dir.resolve(strict=True)
@@ -115,6 +116,28 @@ def main():
     assert re.fullmatch(r"[0-9a-f]{40}", path.name), "use the Hugging Face cache snapshot"
     model = load_model(path)
     assert model.config.tts_model_size == "1b7"
+    if args.stream_output is not None:
+        output = args.stream_output.resolve()
+        assert not output.is_relative_to(FIXTURES.resolve()), "use a temporary output path"
+        assert output.suffix == ".safetensors"
+        meta = json.loads((FIXTURES / "fixtures_meta.json").read_text())
+        assert meta["hf_revision"] == path.name
+        fixture = json.loads((FIXTURES / "codes.json").read_text())
+        assert fixture["schema_version"] == 1
+        codes = mx.array(fixture["cases"][0], dtype=mx.int32)
+        assert codes.shape == (32, 16)
+        decoder = model.speech_tokenizer.decoder
+        decoder.reset_streaming_state()
+        chunks = []
+        for start in range(0, 32, 4):
+            chunk = decoder.streaming_step(codes[start : start + 4].T[None])
+            assert chunk.shape == (1, 1, 7680)
+            mx.eval(chunk)
+            chunks.append(chunk.reshape(-1).astype(mx.float32))
+        samples = mx.concatenate(chunks)
+        assert samples.shape == (61440,)
+        mx.save_safetensors(str(output), {"case0": samples})
+        return
     options = model._resolve_generation_options(0.0, 32, None, None, None)
     prompts, codes, waveforms = [], [], {}
     for index, case in enumerate(CASES):
