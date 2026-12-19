@@ -101,3 +101,8 @@ creation and ends on iterator exhaustion. First-audio latency ends at the
 first nonempty chunk. Timings exclude WAV I/O. Real-time factor divides total
 synthesis time by audio duration. Each median averages the middle two sorted
 measurements. Listen to the complete streams in `01.wav` through `10.wav`.
+
+Run the paired Python reference on the same local checkpoint with
+`uv run scripts/bench_python.py /path/to/checkpoint`. It uses the same sentences,
+warm-up, speaker option and timing boundaries, and checks the four-frame PCM
+cadence. Run both benchmarks back-to-back on the same Mac for comparison.

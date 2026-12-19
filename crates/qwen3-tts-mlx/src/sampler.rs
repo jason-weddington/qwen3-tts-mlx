@@ -51,17 +51,20 @@ impl Sampler {
     }
 
     pub(crate) fn draw(&mut self, logits: &[f32]) -> Result<u32, GenerationError> {
-        let (best, _) = logits
-            .iter()
-            .copied()
-            .enumerate()
-            .filter(|(_, x)| x.is_finite())
-            .max_by(|(a, x), (b, y)| x.partial_cmp(y).unwrap().then_with(|| b.cmp(a)))
-            .ok_or(GenerationError::Invalid("no finite codec logits"))?;
         if self.config.temperature == 0.0 {
-            return Ok(best as u32);
+            return logits
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(_, value)| value.is_finite())
+                .max_by(|(a, x), (b, y)| x.partial_cmp(y).unwrap().then_with(|| b.cmp(a)))
+                .map(|(id, _)| id as u32)
+                .ok_or(GenerationError::Invalid("no finite codec logits"));
         }
         let candidates = self.candidates(logits);
+        if candidates.is_empty() {
+            return Err(GenerationError::Invalid("no finite codec logits"));
+        }
         let total: f64 = candidates.iter().map(|(_, weight)| weight).sum();
         let mut draw = self.rng.f64() * total;
         for &(id, weight) in &candidates {
@@ -80,9 +83,18 @@ impl Sampler {
             .enumerate()
             .filter(|(_, x)| x.is_finite())
             .collect();
-        sorted.sort_by(|(_, x), (_, y)| y.partial_cmp(x).unwrap());
-        if self.config.top_k > 0 {
-            sorted.truncate(self.config.top_k);
+        // Break ties by token ID to match the previous stable sort, including at the cutoff.
+        let by_score = |(a, x): &(usize, f32), (b, y): &(usize, f32)| {
+            y.partial_cmp(x).unwrap().then_with(|| a.cmp(b))
+        };
+        let top_k = self.config.top_k;
+        if top_k > 0 && top_k < sorted.len() {
+            sorted.select_nth_unstable_by(top_k, by_score);
+            sorted.truncate(top_k);
+        }
+        sorted.sort_unstable_by(by_score);
+        if sorted.is_empty() {
+            return Vec::new();
         }
         let max = f64::from(sorted[0].1);
         let mut weights: Vec<_> = sorted
