@@ -7,7 +7,7 @@ use std::{
 
 use mlx_rs::{
     Array, Dtype,
-    ops::{QuantizedMatmulOptions, quantized_matmul},
+    ops::{QuantizedMatmulOptions, addmm, quantized_matmul},
 };
 
 use crate::config::QuantizationConfig;
@@ -183,11 +183,16 @@ impl Linear {
                 },
             )
             .map_err(|error| WeightError::Operation(error.to_string()))?,
-            None => self
-                .weight
-                .transpose()
-                .and_then(|weight| input.matmul(weight))
-                .map_err(|error| WeightError::Operation(error.to_string()))?,
+            None => {
+                return self
+                    .weight
+                    .transpose()
+                    .and_then(|weight| match &self.bias {
+                        Some(bias) => addmm(bias, input, weight, None, None),
+                        None => input.matmul(weight),
+                    })
+                    .map_err(|error| WeightError::Operation(error.to_string()));
+            }
         };
         match &self.bias {
             Some(bias) => output

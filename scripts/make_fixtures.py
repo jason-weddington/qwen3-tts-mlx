@@ -1,8 +1,8 @@
 #!/usr/bin/env -S uv run
 # /// script
-# dependencies = ["mlx-audio==0.6.12"]
+# dependencies = ["mlx-audio==0.6.12", "mlx==0.32.4"]
 # ///
-"""Generate parity fixtures from the stock 1.7B CustomVoice bf16 checkpoint."""
+"""Generate parity fixtures from the stock 1.7B CustomVoice bf16 or 8-bit checkpoint."""
 
 import argparse
 import hashlib
@@ -23,7 +23,8 @@ CASES = [
     ("Wir treffen uns am Samstag im Park und trinken danach zusammen Kaffee.", "ryan", "german", "Speak gently and slowly."),
     ("今日は駅の近くで友達と待ち合わせをして、一緒に昼ごはんを食べます。", "ono_anna", "japanese", "明るく楽しそうに話してください。"),
 ]
-FIXTURES = Path(__file__).resolve().parents[1] / "crates/qwen3-tts-mlx/tests/fixtures"
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = REPOSITORY_ROOT / "crates/qwen3-tts-mlx/tests/fixtures"
 
 
 def record_prompt(model, text, speaker, language, instruct):
@@ -97,8 +98,8 @@ def greedy(model, text, speaker, language, instruct, options):
     return decoded[0], audio
 
 
-def write_json(name, data):
-    (FIXTURES / name).write_text(
+def write_json(destination, name, data):
+    (destination / name).write_text(
         json.dumps({"schema_version": 1, **data}, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
@@ -107,13 +108,35 @@ def write_json(name, data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model_dir", type=Path)
-    parser.add_argument("--stream-output", type=Path)
+    output_mode = parser.add_mutually_exclusive_group()
+    output_mode.add_argument("--stream-output", type=Path)
+    output_mode.add_argument("--eight-bit-output", type=Path)
     args = parser.parse_args()
+    if not __debug__:
+        parser.error("Python optimization disables fixture verification; run without -O or PYTHONOPTIMIZE")
+    destination = FIXTURES
+    model_name = MODEL
+    if args.eight_bit_output is not None:
+        destination = args.eight_bit_output.resolve()
+        if destination.is_relative_to(REPOSITORY_ROOT):
+            parser.error("--eight-bit-output must be outside the repository")
+        model_name = MODEL.removesuffix("bf16") + "8bit"
     assert version("mlx-audio") == "0.6.12"
+    assert version("mlx") == mx.__version__ == "0.32.4"
     path = args.model_dir.resolve(strict=True)
-    readme = (path / "README.md").read_text(encoding="utf-8")
-    assert MODEL in readme or MODEL in path.name, "use the stock bf16 checkpoint"
+    readme = path / "README.md"
+    model_hint = readme.read_text(encoding="utf-8") if readme.is_file() else ""
+    assert model_name in model_hint or f"models--mlx-community--{model_name}" == path.parents[1].name, (
+        f"use the stock {model_name} checkpoint"
+    )
+    quantization = json.loads((path / "config.json").read_text(encoding="utf-8")).get("quantization")
+    if args.eight_bit_output is not None:
+        assert quantization and quantization.get("bits") == 8, "use the 8-bit checkpoint"
+    else:
+        assert not quantization, "use the bf16 checkpoint"
     assert re.fullmatch(r"[0-9a-f]{40}", path.name), "use the Hugging Face cache snapshot"
+    if args.eight_bit_output is not None:
+        destination.mkdir()
     model = load_model(path)
     assert model.config.tts_model_size == "1b7"
     if args.stream_output is not None:
@@ -147,20 +170,22 @@ def main():
         repeated, _ = greedy(model, *case, options)
         assert frames == repeated, f"greedy codes changed for case {index}"
         codes.append(frames)
-        waveforms[f"case{index}"] = audio
+        if args.eight_bit_output is None:
+            waveforms[f"case{index}"] = audio
 
     sources = [
         "config.json", "generation_config.json", "vocab.json", "merges.txt",
         "tokenizer_config.json", "speech_tokenizer/config.json",
     ]
-    write_json("prompts.json", {"cases": prompts})
-    write_json("codes.json", {"cases": codes})
-    mx.save_safetensors(str(FIXTURES / "waveforms.safetensors"), waveforms)
-    write_json("fixtures_meta.json", {
+    write_json(destination, "prompts.json", {"cases": prompts})
+    write_json(destination, "codes.json", {"cases": codes})
+    if args.eight_bit_output is None:
+        mx.save_safetensors(str(destination / "waveforms.safetensors"), waveforms)
+    write_json(destination, "fixtures_meta.json", {
         "versions": {
             name: version(name) for name in ("mlx-audio", "mlx", "transformers")
         },
-        "model_basename": MODEL,
+        "model_basename": model_name,
         "hf_revision": path.name,
         "source_sha256s": {
             name: hashlib.sha256((path / name).read_bytes()).hexdigest() for name in sources

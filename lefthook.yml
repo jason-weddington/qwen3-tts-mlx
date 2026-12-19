@@ -1,7 +1,8 @@
 pre-commit:
   commands:
     gate:
-      run: bash scripts/gate.sh pre-commit
+      # CMake checks out MLX in its own repository during a cold build.
+      run: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR bash scripts/gate.sh pre-commit
 commit-msg:
   commands:
     conventional-commit:

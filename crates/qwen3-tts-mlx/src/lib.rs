@@ -1,6 +1,11 @@
-//! Checkpoint loading and prompt preparation for Qwen3-TTS CustomVoice.
+//! Checkpoint loading, prompt preparation and codec generation for Qwen3-TTS CustomVoice.
 
+pub mod code_predictor;
 pub mod config;
 pub mod decoder;
+pub mod sampler;
+pub mod talker;
 pub mod text;
 pub mod weights;
+
+pub use talker::{GenerateOptions, GenerationError, Talker};

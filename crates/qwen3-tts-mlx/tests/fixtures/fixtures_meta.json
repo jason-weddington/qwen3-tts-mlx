@@ -2,7 +2,7 @@
   "schema_version": 1,
   "versions": {
     "mlx-audio": "0.6.12",
-    "mlx": "0.33.0",
+    "mlx": "0.32.4",
     "transformers": "5.27.1"
   },
   "model_basename": "Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16",

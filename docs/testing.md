@@ -10,6 +10,8 @@ QWEN3_TTS_MODEL_DIR=/path/to/checkpoint cargo nextest run --test checkpoint --no
 
 ## Regenerate parity fixtures
 
+The port’s embedded MLX and the Python reference’s `mlx` are pinned to the same version and move together.
+
 Download the stock `mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16` snapshot on a Mac. Use its Hugging Face cache snapshot directory so the script can record the revision.
 
 ```sh
@@ -52,3 +54,25 @@ whole waveforms and the case0 stream. All six comparisons check every sample
 against a maximum absolute error bound of 0.008 on the normalized waveform.
 The separate tiny-model test checks whole versus streamed output at chunk sizes
 1, 3 and 4 in the checkpoint-free gate.
+
+## Check Rust greedy codec parity
+
+Use the stock 1.7B bf16 snapshot from the revision recorded in
+`fixtures_meta.json`. The test compares every code ID across five prompts,
+32 frames per prompt and 16 codebooks per frame.
+
+```sh
+QWEN3_TTS_MODEL_DIR=/path/to/bf16-snapshot cargo nextest run --test code_parity --no-capture
+```
+
+For the stock 1.7B 8-bit snapshot, generate Python references in a fresh
+external directory with Python optimization disabled. The script verifies repeatability for all five cases and
+writes only JSON in this mode. Rust reports exact whole-frame matches out of
+32 for each case after generating all five outputs. There is no match threshold.
+
+```sh
+uv run scripts/make_fixtures.py /path/to/8bit-snapshot --eight-bit-output /tmp/qwen3-8bit-reference
+QWEN3_TTS_MODEL_DIR=/path/to/8bit-snapshot \
+  QWEN3_TTS_8BIT_REFERENCE_DIR=/tmp/qwen3-8bit-reference \
+  cargo nextest run --test code_parity --no-capture
+```

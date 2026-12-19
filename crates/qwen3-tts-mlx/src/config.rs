@@ -163,7 +163,7 @@ pub struct DecoderConfig {
     pub upsampling_ratios: Vec<i32>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(from = "GenerationOptions")]
 pub struct GenerationConfig {
     pub temperature: f32,

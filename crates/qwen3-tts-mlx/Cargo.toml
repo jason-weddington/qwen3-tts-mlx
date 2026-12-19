@@ -8,7 +8,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-mlx-rs = "0.34"
+fastrand = "2"
+mlx-rs = { git = "https://github.com/oxiglade/mlx-rs", rev = "f64029a0cfb778fd9fba5309e31b08c7450ddde7" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

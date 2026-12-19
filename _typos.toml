@@ -4,3 +4,4 @@ extend-exclude = ["target/", "Cargo.lock", "crates/qwen3-tts-mlx/tests/fixtures/
 [default.extend-identifiers]
 codec_nothink_id = "codec_nothink_id"
 ono_anna = "ono_anna"
+arange = "arange"
