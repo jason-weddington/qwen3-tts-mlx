@@ -76,3 +76,28 @@ QWEN3_TTS_MODEL_DIR=/path/to/8bit-snapshot \
   QWEN3_TTS_8BIT_REFERENCE_DIR=/tmp/qwen3-8bit-reference \
   cargo nextest run --test code_parity --no-capture
 ```
+
+## Verify streamed synthesis
+
+Use the pinned stock bf16 snapshot to compare five greedy requests on one
+synthesizer against whole decoding of the fixture codes and check barge-in
+cancellation after the first chunk.
+
+```sh
+QWEN3_TTS_MODEL_DIR=/path/to/bf16-snapshot \
+  cargo nextest run --test synth_parity --no-capture
+```
+
+## Measure latency and write listening WAVs
+
+```sh
+cargo run --release --bin qwen3-tts-bench -- /path/to/checkpoint --out /path/to/listening
+```
+
+The bench uses English and defaults to Ryan. Pass `--speaker NAME` for a
+different checkpoint speaker. It warms up once, then measures ten sentences
+with the checkpoint sampling settings. Each measurement starts before stream
+creation and ends on iterator exhaustion. First-audio latency ends at the
+first nonempty chunk. Timings exclude WAV I/O. Real-time factor divides total
+synthesis time by audio duration. Each median averages the middle two sorted
+measurements. Listen to the complete streams in `01.wav` through `10.wav`.

@@ -467,51 +467,89 @@ impl Talker {
         if max_frames == 0 {
             return Ok(Vec::new());
         }
-        let mut sampler =
-            Sampler::new(options.generation.unwrap_or(self.generation), options.seed)?;
-        let (mut input, pad) = self.prompt_embeddings(prompt)?;
-        let mut cache = self.transformer.cache();
+        let mut generator = self.generator(prompt, options)?;
         let mut frames = Vec::new();
-        let mut history = Vec::new();
-        for step in 0..max_frames {
-            let (logits, hidden) = self.step(&input, &mut cache)?;
-            let float = logits.as_dtype(Dtype::Float32)?;
-            float.eval()?;
-            let mut scores = float.as_slice::<f32>().to_vec();
-            for id in self.first_reserved..self.codec_vocab {
-                if id != self.codec_eos {
-                    scores[id as usize] = f32::NEG_INFINITY;
-                }
-            }
-            sampler.penalize(&mut scores, &history);
-            // Python scatters penalized logits into the original checkpoint dtype.
-            let scores = Array::from_slice(&scores, &[self.codec_vocab as i32])
-                .as_dtype(logits.dtype())?
-                .as_dtype(Dtype::Float32)?;
-            scores.eval()?;
-            let first = sampler.draw(scores.as_slice::<f32>())?;
-            if first == self.codec_eos {
+        for _ in 0..max_frames {
+            let Some(frame) = generator.next_frame()? else {
                 break;
-            }
-            let first_embed = embed(&self.codec_embedding, &[first])?;
-            let (frame, feedback) =
-                self.predictor
-                    .predict_frame(&hidden, first, first_embed, &mut sampler)?;
+            };
             frames.push(frame);
-            history.push(first);
-            if step + 1 < max_frames {
-                input = pad.add(feedback)?;
-            }
         }
         Ok(frames)
+    }
+
+    pub(crate) fn generator(
+        &self,
+        prompt: &CustomVoicePrompt,
+        options: GenerateOptions,
+    ) -> Result<FrameGenerator<'_>> {
+        let sampler = Sampler::new(options.generation.unwrap_or(self.generation), options.seed)?;
+        let (prefix, pad) = self.prompt_embeddings(prompt)?;
+        Ok(FrameGenerator {
+            talker: self,
+            sampler,
+            prefix: Some(prefix),
+            pad,
+            feedback: None,
+            cache: self.transformer.cache(),
+            history: Vec::new(),
+        })
+    }
+}
+
+pub(crate) struct FrameGenerator<'a> {
+    talker: &'a Talker,
+    sampler: Sampler,
+    prefix: Option<Array>,
+    pad: Array,
+    feedback: Option<Array>,
+    cache: Cache,
+    history: Vec<u32>,
+}
+
+impl FrameGenerator<'_> {
+    pub(crate) fn next_frame(&mut self) -> Result<Option<[u32; 16]>> {
+        let input = match self.prefix.take() {
+            Some(prefix) => prefix,
+            None => self
+                .pad
+                .add(self.feedback.take().expect("previous frame feedback"))?,
+        };
+        let (logits, hidden) = self.talker.step(&input, &mut self.cache)?;
+        let float = logits.as_dtype(Dtype::Float32)?;
+        float.eval()?;
+        let mut scores = float.as_slice::<f32>().to_vec();
+        for id in self.talker.first_reserved..self.talker.codec_vocab {
+            if id != self.talker.codec_eos {
+                scores[id as usize] = f32::NEG_INFINITY;
+            }
+        }
+        self.sampler.penalize(&mut scores, &self.history);
+        // Python scatters penalized logits into the original checkpoint dtype.
+        let scores = Array::from_slice(&scores, &[self.talker.codec_vocab as i32])
+            .as_dtype(logits.dtype())?
+            .as_dtype(Dtype::Float32)?;
+        scores.eval()?;
+        let first = self.sampler.draw(scores.as_slice::<f32>())?;
+        if first == self.talker.codec_eos {
+            return Ok(None);
+        }
+        let first_embed = embed(&self.talker.codec_embedding, &[first])?;
+        let (frame, feedback) =
+            self.talker
+                .predictor
+                .predict_frame(&hidden, first, first_embed, &mut self.sampler)?;
+        self.history.push(first);
+        self.feedback = Some(feedback);
+        Ok(Some(frame))
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn fixture(forced_first: Option<usize>) -> (Talker, CustomVoicePrompt) {
+    pub(crate) fn fixture(forced_first: Option<usize>) -> (Talker, CustomVoicePrompt) {
         let directory =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/model-bf16");
         let mut config = ModelConfig::load(directory).unwrap();

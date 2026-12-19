@@ -58,7 +58,7 @@ impl SpeechDecoder {
         Self::from_weights(&config.speech_tokenizer, &weights)
     }
 
-    fn from_weights(config: &SpeechTokenizerConfig, weights: &Weights) -> Result<Self> {
+    pub(crate) fn from_weights(config: &SpeechTokenizerConfig, weights: &Weights) -> Result<Self> {
         let c = &config.decoder_config;
         let stride_product = c
             .upsampling_ratios
@@ -221,7 +221,7 @@ fn time_slice(x: &Array, start: i32, end: i32) -> Array {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
 
     use crate::config::DecoderConfig;
@@ -261,14 +261,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn tiny_streaming() {
+    pub(crate) fn tiny_decoder() -> SpeechDecoder {
         let config = SpeechTokenizerConfig {
             decode_upsample_rate: 4,
             output_sample_rate: 24000,
             decoder_config: DecoderConfig {
                 codebook_dim: 8,
-                codebook_size: 7,
+                codebook_size: 8,
                 decoder_dim: 8,
                 latent_dim: 8,
                 hidden_size: 8,
@@ -296,8 +295,8 @@ mod tests {
             w.affine(&format!("{name}.output_proj"), &[8, 1, 4], false);
             for i in 0..count {
                 let layer = format!("{name}.vq.layers.{i}._codebook");
-                w.random(&format!("{layer}.embedding_sum"), &[7, 4], 0.0);
-                w.random(&format!("{layer}.cluster_usage"), &[7], 1.0);
+                w.random(&format!("{layer}.embedding_sum"), &[8, 4], 0.0);
+                w.random(&format!("{layer}.cluster_usage"), &[8], 1.0);
             }
         }
         w.affine("decoder.pre_conv.conv", &[8, 3, 8], true);
@@ -346,12 +345,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         Array::save_safetensors(w.arrays, None, dir.path().join("model.safetensors")).unwrap();
         let weights = Weights::load_raw(dir.path()).unwrap();
-        let decoder = SpeechDecoder::from_weights(&config, &weights).unwrap();
+        SpeechDecoder::from_weights(&config, &weights).unwrap()
+    }
+
+    #[test]
+    fn tiny_streaming() {
+        let decoder = tiny_decoder();
         let frames: Vec<[u32; 16]> = (0..11)
-            .map(|i| std::array::from_fn(|j| (i * i + j as u32 * (i + 1)) % 7))
+            .map(|i| std::array::from_fn(|j| (i * i + j as u32 * (i + 1)) % 8))
             .collect();
         let whole = decoder.decode(&frames).expect("tiny whole decoding");
-        assert_eq!(whole.len(), frames.len() * config.decode_upsample_rate);
+        assert_eq!(whole.len(), frames.len() * 4);
         assert!(whole.iter().all(|x| x.abs() < 1.0));
         assert!(whole.windows(2).any(|p| (p[0] - p[1]).abs() > 1e-3));
 
@@ -362,11 +366,7 @@ mod tests {
                 let decoded = decoder
                     .decode_step(&mut state, chunk)
                     .unwrap_or_else(|error| panic!("tiny size {size}, chunk {index}: {error}"));
-                assert_eq!(
-                    decoded.len(),
-                    chunk.len() * config.decode_upsample_rate,
-                    "size {size}, chunk {index}"
-                );
+                assert_eq!(decoded.len(), chunk.len() * 4, "size {size}, chunk {index}");
                 for actual in decoded {
                     assert!(
                         (actual - whole[sample]).abs() <= 1e-4,
