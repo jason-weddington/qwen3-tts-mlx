@@ -702,7 +702,7 @@ checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 [[package]]
 name = "mlx-internal-macros"
 version = "0.34.0"
-source = "git+https://github.com/oxiglade/mlx-rs?rev=f64029a0cfb778fd9fba5309e31b08c7450ddde7#f64029a0cfb778fd9fba5309e31b08c7450ddde7"
+source = "git+https://github.com/jason-weddington/mlx-rs?rev=97d6fea67aea5c22eadbc11b47fda27e8a45d35e#97d6fea67aea5c22eadbc11b47fda27e8a45d35e"
 dependencies = [
  "darling",
  "itertools 0.15.0",
@@ -714,7 +714,7 @@ dependencies = [
 [[package]]
 name = "mlx-macros"
 version = "0.34.0"
-source = "git+https://github.com/oxiglade/mlx-rs?rev=f64029a0cfb778fd9fba5309e31b08c7450ddde7#f64029a0cfb778fd9fba5309e31b08c7450ddde7"
+source = "git+https://github.com/jason-weddington/mlx-rs?rev=97d6fea67aea5c22eadbc11b47fda27e8a45d35e#97d6fea67aea5c22eadbc11b47fda27e8a45d35e"
 dependencies = [
  "darling",
  "proc-macro2",
@@ -725,7 +725,7 @@ dependencies = [
 [[package]]
 name = "mlx-rs"
 version = "0.34.0"
-source = "git+https://github.com/oxiglade/mlx-rs?rev=f64029a0cfb778fd9fba5309e31b08c7450ddde7#f64029a0cfb778fd9fba5309e31b08c7450ddde7"
+source = "git+https://github.com/jason-weddington/mlx-rs?rev=97d6fea67aea5c22eadbc11b47fda27e8a45d35e#97d6fea67aea5c22eadbc11b47fda27e8a45d35e"
 dependencies = [
  "dyn-clone",
  "half",
@@ -748,7 +748,7 @@ dependencies = [
 [[package]]
 name = "mlx-sys"
 version = "0.8.0"
-source = "git+https://github.com/oxiglade/mlx-rs?rev=f64029a0cfb778fd9fba5309e31b08c7450ddde7#f64029a0cfb778fd9fba5309e31b08c7450ddde7"
+source = "git+https://github.com/jason-weddington/mlx-rs?rev=97d6fea67aea5c22eadbc11b47fda27e8a45d35e#97d6fea67aea5c22eadbc11b47fda27e8a45d35e"
 dependencies = [
  "bindgen",
  "cc",

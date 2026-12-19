@@ -6,4 +6,4 @@ exceptions = [
 ]
 
 [sources]
-allow-git = ["https://github.com/oxiglade/mlx-rs?rev=f64029a0cfb778fd9fba5309e31b08c7450ddde7"]
+allow-git = ["https://github.com/jason-weddington/mlx-rs?rev=97d6fea67aea5c22eadbc11b47fda27e8a45d35e"]
