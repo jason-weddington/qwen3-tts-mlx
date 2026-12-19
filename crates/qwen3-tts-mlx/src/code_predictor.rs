@@ -1,11 +1,15 @@
 //! Autoregressive prediction of codec groups 1 through 15.
 
-use mlx_rs::{Array, Dtype, ops::concatenate};
+use mlx_rs::{
+    Array,
+    ops::{concatenate, stack},
+    transforms::eval,
+};
 
 use crate::{
     config::CodePredictorConfig,
-    sampler::Sampler,
-    talker::{GenerationError, ModelWeights, Transformer, embed, last},
+    sampler::{Sampler, check_valid},
+    talker::{GenerationError, ModelWeights, Transformer, last},
     weights::Linear,
 };
 
@@ -52,23 +56,43 @@ impl CodePredictor {
         first_embedding: Array,
         sampler: &mut Sampler,
     ) -> Result<([u32; 16], Array), GenerationError> {
+        let first = Array::from_slice(&[first], &[]);
+        let (codes, feedback, valid) =
+            self.predict_lazy(hidden, first, first_embedding, sampler)?;
+        eval([&codes, &feedback, &valid])?;
+        check_valid(valid.item_exact())?;
+        Ok((codes.as_slice::<u32>().try_into().unwrap(), feedback))
+    }
+
+    pub(crate) fn predict_lazy(
+        &self,
+        hidden: &Array,
+        first: Array,
+        first_embedding: Array,
+        sampler: &mut Sampler,
+    ) -> Result<(Array, Array, Array), GenerationError> {
         let mut cache = self.transformer.cache();
-        let mut frame = [0; 16];
-        frame[0] = first;
+        let mut codes = Vec::with_capacity(16);
+        codes.push(first);
+        let mut validity = Vec::with_capacity(15);
         let mut input = concatenate(&[hidden, &first_embedding], 1)?;
         let mut feedback = first_embedding;
-        for ((code, head), table) in frame[1..].iter_mut().zip(&self.heads).zip(&self.embeddings) {
+        for (head, table) in self.heads.iter().zip(&self.embeddings) {
             let projected = match &self.projection {
                 Some(projection) => projection.forward(&input)?,
                 None => input,
             };
             let hidden = self.transformer.forward(&projected, &mut cache)?;
-            let logits = last(&head.forward(&hidden)?)?.as_dtype(Dtype::Float32)?;
-            logits.eval()?;
-            *code = sampler.draw(logits.as_slice::<f32>())?;
-            input = embed(table, &[*code])?;
+            let (id, valid) = sampler.select(&last(&head.forward(&hidden)?)?)?;
+            input = table.take_axis(id.reshape(&[1, 1])?, 0)?;
             feedback = feedback.add(&input)?;
+            codes.push(id);
+            validity.push(valid);
         }
-        Ok((frame, feedback))
+        Ok((
+            stack(&codes, 0)?,
+            feedback,
+            stack(&validity, 0)?.all(false)?,
+        ))
     }
 }

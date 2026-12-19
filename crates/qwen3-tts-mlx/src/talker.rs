@@ -8,6 +8,7 @@ use mlx_rs::{
     ops::{
         arange, broadcast_to, concatenate,
         indexing::{TryIndexMutOp, TryIndexOp},
+        select,
     },
     transforms::compile::compile,
 };
@@ -17,7 +18,7 @@ use crate::{
     config::{
         CodePredictorConfig, GenerationConfig, ModelConfig, QuantizationConfig, TalkerConfig,
     },
-    sampler::Sampler,
+    sampler::{Sampler, check_valid},
     text::CustomVoicePrompt,
     weights::{Linear, WeightError, Weights},
 };
@@ -162,26 +163,10 @@ impl Layer {
             };
             Ok(projected.transpose_axes(&[0, 2, 1, 3])?)
         };
-        let mut rotate = compile(
-            |(t, cos, sin): (&Array, &Array, &Array)| {
-                let half = t.shape()[3] / 2;
-                let low = t.try_index((.., .., .., ..half))?;
-                let high = t.try_index((.., .., .., half..))?;
-                let rotated = concatenate(&[high.negative()?, low], -1)?;
-                t.multiply(cos)?.add(rotated.multiply(sin)?)
-            },
-            false,
-        );
-        let q = rotate((
-            &project(&self.q, g.heads, Some(&self.q_norm))?,
-            step.cos,
-            step.sin,
-        ))?;
-        let k = rotate((
-            &project(&self.k, g.kv_heads, Some(&self.k_norm))?,
-            step.cos,
-            step.sin,
-        ))?;
+        let q = project(&self.q, g.heads, Some(&self.q_norm))?;
+        let k = project(&self.k, g.kv_heads, Some(&self.k_norm))?;
+        let q = ROTATE.with_borrow_mut(|rotate| rotate((&q, step.cos, step.sin)))?;
+        let k = ROTATE.with_borrow_mut(|rotate| rotate((&k, step.cos, step.sin)))?;
         let v = project(&self.v, g.kv_heads, None)?;
         let previous = cache.take();
         let (old_k, old_v) = match &previous {
@@ -206,13 +191,34 @@ impl Layer {
         *cache = Some((key_cache, value_cache));
         let x = x.add(self.o.forward(&attention)?)?;
         let normed = rms_norm(&x, Some(&self.post_norm), g.eps)?;
-        let mut swiglu = compile(
-            |(gate, up): (&Array, &Array)| silu(gate)?.multiply(up),
-            true,
-        );
-        let mlp = swiglu((&self.gate.forward(&normed)?, &self.up.forward(&normed)?))?;
+        let gate = self.gate.forward(&normed)?;
+        let up = self.up.forward(&normed)?;
+        let mlp = SWIGLU.with_borrow_mut(|swiglu| swiglu((&gate, &up)))?;
         Ok(x.add(self.down.forward(&mlp)?)?)
     }
+}
+
+type RotaryKernel =
+    Box<dyn for<'a> FnMut((&'a Array, &'a Array, &'a Array)) -> mlx_rs::error::Result<Array>>;
+type SwiGluKernel = Box<dyn for<'a> FnMut((&'a Array, &'a Array)) -> mlx_rs::error::Result<Array>>;
+
+thread_local! {
+    // Dropping an MLX compiled callable erases its cached graphs. Keep the
+    // callables alive across the talker and predictor steps on this thread.
+    static ROTATE: std::cell::RefCell<RotaryKernel> = std::cell::RefCell::new(Box::new(compile(
+        |(tokens, cos, sin): (&Array, &Array, &Array)| {
+            let half = tokens.shape()[3] / 2;
+            let low = tokens.try_index((.., .., .., ..half))?;
+            let high = tokens.try_index((.., .., .., half..))?;
+            let rotated = concatenate(&[high.negative()?, low], -1)?;
+            tokens.multiply(cos)?.add(rotated.multiply(sin)?)
+        },
+        false,
+    )));
+    static SWIGLU: std::cell::RefCell<SwiGluKernel> = std::cell::RefCell::new(Box::new(compile(
+        |(gate, up): (&Array, &Array)| silu(gate)?.multiply(up),
+        true,
+    )));
 }
 
 // Match the reference cache layout, including the stride of each KV head.
@@ -485,12 +491,16 @@ impl Talker {
     ) -> Result<FrameGenerator<'_>> {
         let sampler = Sampler::new(options.generation.unwrap_or(self.generation), options.seed)?;
         let (prefix, pad) = self.prompt_embeddings(prompt)?;
+        let allowed: Vec<_> = (0..self.codec_vocab)
+            .map(|id| id < self.first_reserved || id == self.codec_eos)
+            .collect();
         Ok(FrameGenerator {
+            allowed: Array::from_slice(&allowed, &[self.codec_vocab as i32]),
             talker: self,
             sampler,
             prefix: Some(prefix),
             pad,
-            feedback: None,
+            next_input: None,
             cache: self.transformer.cache(),
             history: Vec::new(),
         })
@@ -502,7 +512,8 @@ pub(crate) struct FrameGenerator<'a> {
     sampler: Sampler,
     prefix: Option<Array>,
     pad: Array,
-    feedback: Option<Array>,
+    next_input: Option<Array>,
+    allowed: Array,
     cache: Cache,
     history: Vec<u32>,
 }
@@ -511,36 +522,36 @@ impl FrameGenerator<'_> {
     pub(crate) fn next_frame(&mut self) -> Result<Option<[u32; 16]>> {
         let input = match self.prefix.take() {
             Some(prefix) => prefix,
-            None => self
-                .pad
-                .add(self.feedback.take().expect("previous frame feedback"))?,
+            None => self.next_input.take().expect("previous frame input"),
         };
         let (logits, hidden) = self.talker.step(&input, &mut self.cache)?;
-        let float = logits.as_dtype(Dtype::Float32)?;
-        float.eval()?;
-        let mut scores = float.as_slice::<f32>().to_vec();
-        for id in self.talker.first_reserved..self.talker.codec_vocab {
-            if id != self.talker.codec_eos {
-                scores[id as usize] = f32::NEG_INFINITY;
-            }
-        }
-        self.sampler.penalize(&mut scores, &self.history);
-        // Python scatters penalized logits into the original checkpoint dtype.
-        let scores = Array::from_slice(&scores, &[self.talker.codec_vocab as i32])
-            .as_dtype(logits.dtype())?
-            .as_dtype(Dtype::Float32)?;
-        scores.eval()?;
-        let first = self.sampler.draw(scores.as_slice::<f32>())?;
-        if first == self.talker.codec_eos {
-            return Ok(None);
-        }
-        let first_embed = embed(&self.talker.codec_embedding, &[first])?;
-        let (frame, feedback) =
+        let logits = logits.reshape(&[-1])?;
+        let masked = select(
+            &self.allowed,
+            &logits,
+            Array::from_f32(f32::NEG_INFINITY).as_dtype(logits.dtype())?,
+        )?;
+        let scores = self.sampler.penalize_device(&masked, &self.history)?;
+        let (first, valid) = self.sampler.select(&scores)?;
+        let eos = first.eq(Array::from_slice(&[self.talker.codec_eos], &[]))?;
+        let first_embed = self
+            .talker
+            .codec_embedding
+            .take_axis(first.reshape(&[1, 1])?, 0)?;
+        let (codes, feedback, predictor_valid) =
             self.talker
                 .predictor
-                .predict_frame(&hidden, first, first_embed, &mut self.sampler)?;
-        self.history.push(first);
-        self.feedback = Some(feedback);
+                .predict_lazy(&hidden, first, first_embed, &mut self.sampler)?;
+        let next_input = self.pad.add(feedback)?;
+        mlx_rs::transforms::eval([&next_input, &codes, &eos, &valid, &predictor_valid])?;
+        check_valid(valid.item_exact())?;
+        if eos.item_exact() {
+            return Ok(None);
+        }
+        check_valid(predictor_valid.item_exact())?;
+        let frame: [u32; 16] = codes.as_slice::<u32>().try_into().unwrap();
+        self.history.push(frame[0]);
+        self.next_input = Some(next_input);
         Ok(Some(frame))
     }
 }
@@ -694,6 +705,29 @@ pub(crate) mod tests {
                     .all(|frame| frame[0] == 4 && frame[1..].iter().all(|&id| id < 8))
             );
         }
+    }
+
+    #[test]
+    fn sampled_requests_repeat_with_same_seed() {
+        let (talker, prompt) = fixture(Some(4));
+        let generate = || {
+            talker
+                .generate_codes(
+                    &prompt,
+                    4,
+                    GenerateOptions {
+                        seed: 17,
+                        generation: Some(GenerationConfig {
+                            temperature: 0.7,
+                            ..talker.generation
+                        }),
+                    },
+                )
+                .unwrap()
+        };
+        let first = generate();
+        assert!(!first.is_empty());
+        assert_eq!(first, generate());
     }
 
     fn greedy(talker: &Talker) -> GenerateOptions {

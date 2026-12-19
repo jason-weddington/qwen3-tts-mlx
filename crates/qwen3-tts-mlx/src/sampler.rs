@@ -1,5 +1,15 @@
 //! Sampling of a single codec vocabulary.
 
+use mlx_rs::{
+    Array, Dtype,
+    ops::{
+        argsort,
+        indexing::{TryIndexOp, argmax},
+        select,
+    },
+    random,
+};
+
 use crate::{config::GenerationConfig, talker::GenerationError};
 
 /// Per-request random state and sampling settings.
@@ -26,99 +36,112 @@ impl Sampler {
 
     /// Draw from logits after applying repetition penalty once per recent ID.
     pub fn sample(&mut self, logits: &[f32], history: &[u32]) -> Result<u32, GenerationError> {
-        let mut logits = logits.to_vec();
-        self.penalize(&mut logits, history);
-        self.draw(&logits)
-    }
-
-    pub(crate) fn penalize(&self, logits: &mut [f32], history: &[u32]) {
-        let penalty = self.config.repetition_penalty;
-        if penalty == 1.0 {
-            return;
-        }
-        let mut recent = std::collections::HashSet::new();
-        for &id in history.iter().rev().take(64) {
-            if recent.insert(id)
-                && let Some(logit) = logits.get_mut(id as usize)
-            {
-                *logit = if *logit < 0.0 {
-                    *logit * penalty
-                } else {
-                    *logit / penalty
-                };
-            }
-        }
-    }
-
-    pub(crate) fn draw(&mut self, logits: &[f32]) -> Result<u32, GenerationError> {
-        if self.config.temperature == 0.0 {
-            return logits
-                .iter()
-                .copied()
-                .enumerate()
-                .filter(|(_, value)| value.is_finite())
-                .max_by(|(a, x), (b, y)| x.partial_cmp(y).unwrap().then_with(|| b.cmp(a)))
-                .map(|(id, _)| id as u32)
-                .ok_or(GenerationError::Invalid("no finite codec logits"));
-        }
-        let candidates = self.candidates(logits);
-        if candidates.is_empty() {
+        if logits.is_empty() {
             return Err(GenerationError::Invalid("no finite codec logits"));
         }
-        let total: f64 = candidates.iter().map(|(_, weight)| weight).sum();
-        let mut draw = self.rng.f64() * total;
-        for &(id, weight) in &candidates {
-            draw -= weight;
-            if draw < 0.0 {
-                return Ok(id as u32);
-            }
-        }
-        Ok(candidates.last().unwrap().0 as u32)
+        let logits = Array::from_slice(logits, &[logits.len() as i32]);
+        let (id, valid) = self.select(&self.penalize_device(&logits, history)?)?;
+        mlx_rs::transforms::eval([&id, &valid])?;
+        check_valid(valid.item_exact())?;
+        Ok(id.item_exact())
     }
 
-    fn candidates(&self, logits: &[f32]) -> Vec<(usize, f64)> {
-        let mut sorted: Vec<_> = logits
+    pub(crate) fn penalize_device(
+        &self,
+        logits: &Array,
+        history: &[u32],
+    ) -> Result<Array, GenerationError> {
+        let penalty = self.config.repetition_penalty;
+        if penalty == 1.0 || history.is_empty() {
+            return Ok(logits.clone());
+        }
+        let mut recent = std::collections::HashSet::new();
+        let ids: Vec<_> = history
             .iter()
+            .rev()
+            .take(64)
             .copied()
-            .enumerate()
-            .filter(|(_, x)| x.is_finite())
+            .filter(|&id| id < logits.shape()[0] as u32 && recent.insert(id))
             .collect();
-        // Break ties by token ID to match the previous stable sort, including at the cutoff.
-        let by_score = |(a, x): &(usize, f32), (b, y): &(usize, f32)| {
-            y.partial_cmp(x).unwrap().then_with(|| a.cmp(b))
+        if ids.is_empty() {
+            return Ok(logits.clone());
+        }
+        let ids = Array::from_slice(&ids, &[ids.len() as i32]);
+        let scores = logits.take_axis(&ids, 0)?.as_dtype(Dtype::Float32)?;
+        let penalty = Array::from_f32(penalty);
+        let updated = select(
+            scores.lt(Array::from_f32(0.0))?,
+            scores.multiply(&penalty)?,
+            scores.divide(&penalty)?,
+        )?;
+        Ok(logits.put_along_axis(&ids, updated.as_dtype(logits.dtype())?, 0)?)
+    }
+
+    pub(crate) fn select(&mut self, logits: &Array) -> Result<(Array, Array), GenerationError> {
+        let scores = logits.as_dtype(Dtype::Float32)?.reshape(&[-1])?;
+        let finite = scores.is_finite()?;
+        let scores = select(&finite, &scores, Array::from_f32(f32::NEG_INFINITY))?;
+        if self.config.temperature == 0.0 {
+            let id = argmax(&scores, false)?;
+            let valid = finite.take_axis(&id, 0)?;
+            return Ok((id, valid));
+        }
+        let (scores, ids) = self.filtered(&scores)?;
+        let valid = scores.is_finite()?.any(false)?;
+        let safe_scores = select(&valid, &scores, Array::from_f32(0.0))?;
+        let key = random::key(self.rng.u64(..))?;
+        let index = random::categorical(&safe_scores, 0, None, &key)?;
+        let id = match ids {
+            Some(ids) => ids.take_axis(index, 0)?,
+            None => index,
         };
+        Ok((select(&valid, id, Array::from_slice(&[0_u32], &[]))?, valid))
+    }
+
+    fn filtered(&self, scores: &Array) -> Result<(Array, Option<Array>), GenerationError> {
+        let len = scores.shape()[0];
         let top_k = self.config.top_k;
-        if top_k > 0 && top_k < sorted.len() {
-            sorted.select_nth_unstable_by(top_k, by_score);
-            sorted.truncate(top_k);
-        }
-        sorted.sort_unstable_by(by_score);
-        if sorted.is_empty() {
-            return Vec::new();
-        }
-        let max = f64::from(sorted[0].1);
-        let mut weights: Vec<_> = sorted
-            .into_iter()
-            .map(|(id, value)| {
-                (
-                    id,
-                    ((f64::from(value) - max) / f64::from(self.config.temperature)).exp(),
-                )
-            })
-            .collect();
-        if self.config.top_p > 0.0 && self.config.top_p < 1.0 {
-            let cutoff = weights.iter().map(|(_, weight)| weight).sum::<f64>()
-                * f64::from(self.config.top_p);
-            let mut cumulative = 0.0;
-            let last = weights.iter().position(|(_, weight)| {
-                cumulative += weight;
-                cumulative >= cutoff
-            });
-            if let Some(last) = last {
-                weights.truncate(last + 1);
-            }
-        }
-        weights
+        let nucleus = self.config.top_p > 0.0 && self.config.top_p < 1.0;
+        let count = if top_k == 0 {
+            len
+        } else {
+            top_k.min(len as usize) as i32
+        };
+        let ids = if count < len || nucleus {
+            // Stable ascending sort of negated scores keeps lower IDs first on ties.
+            Some(argsort(scores.negative()?)?.try_index(..count)?)
+        } else {
+            None
+        };
+        let scores = match &ids {
+            Some(ids) => scores.take_axis(ids, 0)?,
+            None => scores.clone(),
+        };
+        let max = scores.max(false)?;
+        let max = select(max.is_finite()?, &max, Array::from_f32(0.0))?;
+        let scaled = scores
+            .subtract(max)?
+            .divide(Array::from_f32(self.config.temperature))?;
+        let scaled = if nucleus {
+            let weights = scaled.exp()?;
+            let cutoff = weights
+                .sum(false)?
+                .multiply(Array::from_f32(self.config.top_p))?;
+            // Keep the token whose weight first reaches the cutoff.
+            let retain = weights.cumsum(0, false, false)?.lt(cutoff)?;
+            select(retain, scaled, Array::from_f32(f32::NEG_INFINITY))?
+        } else {
+            scaled
+        };
+        Ok((scaled, ids))
+    }
+}
+
+pub(crate) fn check_valid(valid: bool) -> Result<(), GenerationError> {
+    if valid {
+        Ok(())
+    } else {
+        Err(GenerationError::Invalid("no finite codec logits"))
     }
 }
 
@@ -148,18 +171,70 @@ mod tests {
     }
 
     #[test]
+    fn penalty_uses_distinct_recent_first_stream_ids() {
+        let mut sampler = sampler(0.0, 0, 1.0);
+        let mut history = vec![2];
+        history.extend([0, 1].into_iter().cycle().take(64));
+        let logits = Array::from_slice(&[6.0_f32, -3.0, 4.0, -2.0], &[4]);
+        let penalized = sampler.penalize_device(&logits, &history).unwrap();
+        penalized.eval().unwrap();
+        assert_eq!(penalized.as_slice::<f32>(), [3.0, -6.0, 4.0, -2.0]);
+        let (id, valid) = sampler.select(&logits).unwrap();
+        mlx_rs::transforms::eval([&id, &valid]).unwrap();
+        assert!(valid.item_exact::<bool>());
+        assert_eq!(id.item_exact::<u32>(), 0);
+    }
+
+    #[test]
+    fn greedy_ties_prefer_lowest_finite_id() {
+        assert_eq!(
+            sampler(0.0, 1, 0.01)
+                .sample(&[f32::INFINITY, 4.0, f32::NAN, 4.0], &[])
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn invalid_logits_return_safe_placeholder_and_error() {
+        let logits = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        for temperature in [0.0, 1.0] {
+            let mut sampler = sampler(temperature, 2, 0.9);
+            let (id, valid) = sampler.select(&Array::from_slice(&logits, &[3])).unwrap();
+            mlx_rs::transforms::eval([&id, &valid]).unwrap();
+            assert!((id.item_exact::<u32>() as usize) < logits.len());
+            assert!(matches!(
+                check_valid(valid.item_exact()),
+                Err(GenerationError::Invalid(_))
+            ));
+            assert!(matches!(
+                sampler.sample(&logits, &[]),
+                Err(GenerationError::Invalid(_))
+            ));
+        }
+    }
+
+    #[test]
     fn filters_follow_temperature() {
         let logits = [0.6_f32, 0.25, 0.1, 0.05].map(f32::ln);
         let retained = |sampler: Sampler| {
-            sampler
-                .candidates(&logits)
-                .into_iter()
-                .map(|(id, _)| id)
+            let logits = Array::from_slice(&logits, &[4]);
+            let (scores, ids) = sampler.filtered(&logits).unwrap();
+            let ids = ids.unwrap_or_else(|| Array::from_slice(&[0_u32, 1, 2, 3], &[4]));
+            mlx_rs::transforms::eval([&scores, &ids]).unwrap();
+            ids.as_slice::<u32>()
+                .iter()
+                .copied()
+                .zip(scores.as_slice::<f32>())
+                .filter_map(|(id, score)| score.is_finite().then_some(id))
                 .collect::<Vec<_>>()
         };
         assert_eq!(retained(sampler(1.0, 2, 1.0)), [0, 1]);
         assert_eq!(retained(sampler(1.0, 0, 0.65)), [0, 1]);
         assert_eq!(retained(sampler(0.5, 0, 0.65)), [0]);
+        assert_eq!(retained(sampler(1.0, 0, 0.0)), [0, 1, 2, 3]);
+        assert_eq!(retained(sampler(1.0, 0, 1.0)), [0, 1, 2, 3]);
+        assert_eq!(retained(sampler(1.0, 2, 0.65)), [0]);
     }
 
     #[test]
