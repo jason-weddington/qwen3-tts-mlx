@@ -4,6 +4,8 @@ A native Rust port of Qwen3-TTS (the 12 Hz CustomVoice model) on [mlx-rs](https:
 
 The Python [mlx-audio](https://github.com/Blaizzy/mlx-audio) Qwen3-TTS implementation is the reference; parity tests check that this crate produces the same audio codes and matching waveforms.
 
+The crate also gives word timings for speech with Qwen3-ForcedAligner; see the [aligner design](docs/design.md#forced-aligner).
+
 The crate currently loads checkpoints and prepares CustomVoice prompts. See the [design](docs/design.md) for the inference roadmap and the [testing guide](docs/testing.md) for parity fixtures and local checks.
 
 Licence: MIT OR Apache-2.0.

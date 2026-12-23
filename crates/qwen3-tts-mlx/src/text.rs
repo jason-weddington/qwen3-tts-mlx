@@ -40,6 +40,14 @@ pub struct QwenTokenizer(Tokenizer);
 impl QwenTokenizer {
     /// Builds the BPE pipeline from the checkpoint's tokenizer files.
     pub fn load(directory: impl AsRef<Path>) -> Result<Self, TextError> {
+        Self::load_with_split(directory, QWEN_SPLIT)
+    }
+
+    /// As [`Self::load`], with another pre-tokenizer split pattern.
+    pub(crate) fn load_with_split(
+        directory: impl AsRef<Path>,
+        split: &str,
+    ) -> Result<Self, TextError> {
         let directory = directory.as_ref();
         let read = |path: &Path| {
             fs::read_to_string(path).map_err(|source| TextError::Read {
@@ -103,7 +111,7 @@ impl QwenTokenizer {
             "normalizer": {"type": "NFC"},
             "pre_tokenizer": {
                 "type": "Split",
-                "pattern": {"Regex": {"pattern": QWEN_SPLIT, "syntax": "fancy_regex"}},
+                "pattern": {"Regex": {"pattern": split, "syntax": "fancy_regex"}},
                 "behavior": "Isolated",
                 "invert": false,
             },

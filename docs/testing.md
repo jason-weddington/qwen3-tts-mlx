@@ -88,6 +88,43 @@ QWEN3_TTS_MODEL_DIR=/path/to/bf16-snapshot \
   cargo nextest run --test synth_parity --no-capture
 ```
 
+## Aligner parity and latency
+
+The gate needs no aligner checkpoint. The opt-in tests take a local, unquantized
+[`Qwen/Qwen3-ForcedAligner-0.6B`](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B)
+folder. Run them without `--release` for parity only; the latency test skips
+itself in a debug build.
+
+```sh
+QWEN3_ALIGNER_MODEL_DIR=/path/to/qwen-fa \
+  cargo nextest run --release --test aligner_parity --no-capture
+```
+
+`--no-capture` runs the three tests one at a time, so nothing competes with the
+latency measurement. The parity tests require every start and end within 80 ms
+of the reference and at least 95% of them equal, on whole clips and on their
+first 1.2 s with the full word list. The latency test makes one warm-up call,
+aligns one 3.5 to 5 s clip 10 times and prints the median, which must be at most
+100 ms.
+
+### Regenerate the aligner fixtures
+
+```sh
+uv run scripts/make_aligner_speech.py /path/to/1.7B-CustomVoice-bf16/snapshots/revision
+uv run scripts/make_aligner_fixtures.py /path/to/qwen-fa
+```
+
+The first script speaks the sentences with stock voices into
+`aligner_speech.safetensors` (24 kHz mono int16, sampler seeded per clip). The
+second runs `qwen-asr` 0.0.6 on those clips as float32 on the CPU, giving it each
+case's word list instead of its own word splitter. It writes
+`aligner_cases.json`, with package versions, checkpoint revisions, speakers and
+sentences under `metadata`, and `aligner_mel.safetensors`, one second of 16 kHz
+samples with their `WhisperFeatureExtractor` output. Run both when the speech
+changes, since the second reads the first's clips. The checkpoint folder must
+come from `hf download --local-dir` or the Hugging Face cache, so the script can
+record its revision.
+
 ## Measure latency and write listening WAVs
 
 ```sh

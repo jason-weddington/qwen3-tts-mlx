@@ -971,6 +971,7 @@ version = "0.1.0"
 dependencies = [
  "fastrand",
  "mlx-rs",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

@@ -16,7 +16,8 @@ use mlx_rs::{
 use crate::{
     code_predictor::CodePredictor,
     config::{
-        CodePredictorConfig, GenerationConfig, ModelConfig, QuantizationConfig, TalkerConfig,
+        AlignerTextConfig, CodePredictorConfig, GenerationConfig, ModelConfig, QuantizationConfig,
+        TalkerConfig,
     },
     sampler::{Sampler, check_valid},
     text::CustomVoicePrompt,
@@ -74,6 +75,8 @@ macro_rules! geometry {
 }
 geometry!(TalkerConfig, true);
 geometry!(CodePredictorConfig, false);
+// The aligner's decoder interleaves three RoPE axes that hold identical positions.
+geometry!(AlignerTextConfig, true);
 
 pub(crate) struct ModelWeights<'a> {
     pub weights: &'a Weights,

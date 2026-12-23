@@ -58,6 +58,56 @@ impl ModelConfig {
     }
 }
 
+/// Configuration of a Qwen3-ForcedAligner checkpoint, read from `config.json`.
+#[derive(Debug, Deserialize)]
+pub struct AlignerConfig {
+    pub thinker_config: AlignerThinkerConfig,
+    pub timestamp_token_id: u32,
+    /// Width of one time bin in milliseconds.
+    pub timestamp_segment_time: u32,
+}
+
+impl AlignerConfig {
+    pub fn load(directory: impl AsRef<Path>) -> Result<Self, ConfigError> {
+        read_json(&directory.as_ref().join("config.json"))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AlignerThinkerConfig {
+    pub audio_config: AlignerAudioConfig,
+    pub text_config: AlignerTextConfig,
+    pub classify_num: i32,
+    pub audio_token_id: u32,
+    pub audio_start_token_id: u32,
+    pub audio_end_token_id: u32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AlignerAudioConfig {
+    pub num_mel_bins: i32,
+    pub d_model: i32,
+    pub encoder_layers: usize,
+    pub encoder_attention_heads: i32,
+    pub encoder_ffn_dim: i32,
+    pub downsample_hidden_size: i32,
+    pub output_dim: i32,
+    /// Half the number of mel frames in one convolution chunk.
+    pub n_window: i32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AlignerTextConfig {
+    pub vocab_size: i32,
+    pub hidden_size: i32,
+    pub num_hidden_layers: usize,
+    pub num_attention_heads: i32,
+    pub num_key_value_heads: i32,
+    pub head_dim: i32,
+    pub rms_norm_eps: f32,
+    pub rope_theta: f32,
+}
+
 fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, ConfigError> {
     let file = File::open(path).map_err(|source| ConfigError::Read {
         path: path.into(),

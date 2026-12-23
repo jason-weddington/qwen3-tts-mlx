@@ -58,3 +58,23 @@ Steps 2 and 3 depend only on step 1, so they build in parallel.
 
 - **Repo and crate name:** `qwen3-tts-mlx` (approved 2026-12-19).
 - **Distribution:** not on crates.io until the API settles. voice-agent-poc pins a git tag on GitHub, the same way it pins Scriber and Talos.
+
+## Forced aligner
+
+`Aligner` answers a second question about speech: given mono PCM and its words in order, when does each word start and end? It loads a local Qwen3-ForcedAligner-0.6B folder. A call may hold only the beginning of the text, as when a phrase is still being made; words not yet spoken get whatever times the model gives, and the caller decides which to trust. The caller also splits the text into words.
+
+| Part | Responsibility |
+| --- | --- |
+| `aligner/audio.rs` | Band-limited resampling to 16 kHz, peak normalisation when above 1, and the 128-band log-mel of `WhisperFeatureExtractor` |
+| `aligner/encoder.rs` | Three strided convolutions over 100-frame chunks, 24 self-attention layers and two output projections |
+| `aligner.rs` | Word cleaning, the prompt (audio, then each word and two `<timestamp>` tokens), one pass of the 28-layer Qwen3 decoder, the time-bin head (80 ms bins) and the `fix_timestamp` repair |
+
+The decoder reuses the talker's `Transformer`, and the weights load through `Weights` and `Linear`.
+
+**Reference.** The `qwen-asr` 0.0.6 package, `qwen_asr/inference/qwen3_forced_aligner.py` with its transformers backend. It loads the tokenizer with `fix_mistral_regex=True`, which makes `transformers` replace Qwen's split pattern for this checkpoint, so the aligner uses the replacement (`iPhone` splits into `i` and `Phone`) and synthesis keeps Qwen's.
+
+**Float32.** The checkpoint is stored as bf16 (1.7 GB) and converted to float32 at load, matching the reference on the CPU. The weights then take about twice that, roughly 3.5 GB of unified memory, beside whatever the voice model holds. Quantized aligner weights are not supported.
+
+**Whole-clip attention.** The audio encoder attends over the whole clip, as the reference does with its eager and SDPA attention. (The package's FlashAttention path would limit attention to 8 s windows.) Cost grows with the square of the clip length, and no length limit is enforced.
+
+**Parity.** Checkpoint-free tests cover the whole path on a tiny random checkpoint, the log-mel against committed Python output, the resampler against ideal tones, and `fix_timestamp` against recorded Python outputs. Opt-in tests compare word times for stock-voice clips, whole and cut to 1.2 s, with committed reference times, and measure latency (see the [testing guide](testing.md)).

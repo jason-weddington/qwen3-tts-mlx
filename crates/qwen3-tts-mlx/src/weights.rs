@@ -7,6 +7,7 @@ use std::{
 
 use mlx_rs::{
     Array, Dtype,
+    error::Exception,
     ops::{QuantizedMatmulOptions, addmm, quantized_matmul},
 };
 
@@ -59,6 +60,20 @@ impl Weights {
                 path,
                 message: error.to_string(),
             })
+    }
+
+    /// Replace every tensor with `f`'s result and evaluate them, so the
+    /// originals can be freed.
+    pub(crate) fn transform(
+        &mut self,
+        f: impl Fn(&str, &Array) -> Result<Array, Exception>,
+    ) -> Result<(), WeightError> {
+        for (name, weight) in &mut self.0 {
+            let operation = |error: Exception| WeightError::Operation(format!("{name}: {error}"));
+            *weight = f(name, weight).map_err(operation)?;
+            weight.eval().map_err(operation)?;
+        }
+        Ok(())
     }
 
     pub fn get(&self, name: &str) -> Option<&Array> {
